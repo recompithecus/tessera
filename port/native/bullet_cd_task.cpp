@@ -33,7 +33,9 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#if defined(__x86_64__) || defined(_M_X64)
 #include <xmmintrin.h>
+#endif
 
 #include "bullet_cd.h"
 #include "bullet_solver_task.h"
@@ -163,10 +165,20 @@ bool peek_command(uint32_t inq, uint8_t entry[16])
 // The native run, under the SPU's rounding if asked: truncation, denormals as zero
 void native_run(const bullet_cd::Mem& m, uint32_t desc, bullet_cd::Result& r, bool write, bool rz)
 {
+#if defined(__x86_64__) || defined(_M_X64)
     const unsigned csr = _mm_getcsr();
     if (rz) _mm_setcsr(csr | 0x6000u | 0x8040u);   // RC toward zero, FTZ, DAZ
     bullet_cd::run(m, desc, r, write);
     if (rz) _mm_setcsr(csr);
+#elif defined(__aarch64__)
+    uint64_t fpcr;   // FPCR RMode 0b11 (toward zero) and FZ: as MXCSR's RC, FTZ, DAZ
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    if (rz) __asm__ __volatile__("msr fpcr, %0" :: "r"(fpcr | (3ull << 22) | (1ull << 24)) : "memory");
+    bullet_cd::run(m, desc, r, write);
+    if (rz) __asm__ __volatile__("msr fpcr, %0" :: "r"(fpcr) : "memory");
+#else
+#error "bullet_cd_task: the SPU rounding mode is implemented for x86-64 and aarch64"
+#endif
 }
 
 // check modes, from cd_run to cd_after on the same worker: each manifold

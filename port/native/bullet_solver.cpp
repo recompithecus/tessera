@@ -28,7 +28,9 @@ Written by: Marten Svanfeldt
 #include <cstring>
 #include <thread>
 #include <vector>
+#if defined(__x86_64__) || defined(_M_X64)
 #include <xmmintrin.h>
+#endif
 
 #include "spu_helpers.h"   // the runtime's exact SPU single-precision arithmetic (iterate)
 
@@ -149,17 +151,38 @@ constexpr uint32_t kRbLinearVelocity = 0x130, kRbAngularVelocity = 0x140, kRbCom
 // The SPU's single precision: rounding toward zero, denormals as zero. The
 // adds below use SSE with MXCSR set so; the compiler barriers keep them
 // between the mode's set and its restore.
+#if defined(__x86_64__) || defined(_M_X64)
 struct SpuRounding {
     unsigned csr = _mm_getcsr();
     SpuRounding() { _mm_setcsr(csr | 0x6000u | 0x8040u); __asm__ __volatile__("" ::: "memory"); }
     ~SpuRounding() { __asm__ __volatile__("" ::: "memory"); _mm_setcsr(csr); }
 };
+#elif defined(__aarch64__)
+// aarch64: FPCR's RMode 0b11 (toward zero) and FZ (denormal inputs and results as zero), as MXCSR's RC, FTZ, DAZ
+struct SpuRounding {
+    uint64_t fpcr;
+    SpuRounding()
+    {
+        __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+        const uint64_t rz = fpcr | (3ull << 22) | (1ull << 24);
+        __asm__ __volatile__("msr fpcr, %0" :: "r"(rz) : "memory");
+    }
+    ~SpuRounding() { __asm__ __volatile__("msr fpcr, %0" :: "r"(fpcr) : "memory"); }
+};
+#else
+#error "bullet_solver: the SPU rounding mode is implemented for x86-64 and aarch64"
+#endif
 
 inline uint32_t add_bits(uint32_t a, uint32_t b)
 {
     float x, y;
     memcpy(&x, &a, 4); memcpy(&y, &b, 4);
+#if defined(__x86_64__) || defined(_M_X64)
     const float z = _mm_cvtss_f32(_mm_add_ss(_mm_set_ss(x), _mm_set_ss(y)));
+#else
+    float z;   // one fadd at run time, under SpuRounding's FPCR
+    __asm__ __volatile__("fadd %s0, %s1, %s2" : "=w"(z) : "w"(x), "w"(y));
+#endif
     uint32_t r;
     memcpy(&r, &z, 4);
     return r;
@@ -169,7 +192,13 @@ inline bool positive(uint32_t bits)   // > 0, denormals as zero
 {
     float x;
     memcpy(&x, &bits, 4);
+#if defined(__x86_64__) || defined(_M_X64)
     return _mm_comigt_ss(_mm_set_ss(x), _mm_setzero_ps()) != 0;
+#else
+    (void)x;   // comiss under DAZ: positive and not a denormal, not NaN
+    const uint32_t exp = (bits >> 23) & 0xFFu;
+    return !(bits >> 31) && exp != 0 && !(exp == 0xFFu && (bits & 0x7FFFFFu));
+#endif
 }
 
 template <class Out>
