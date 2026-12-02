@@ -25,7 +25,9 @@
 #include <signal.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
+#endif
 #include <dlfcn.h>
 #ifdef __linux__
 #include <sys/syscall.h>
@@ -87,10 +89,12 @@ void write_record()
     __cpuid(r, 0x80000000);
     if ((unsigned)r[0] >= 0x80000004u)
         for (int i = 0; i < 3; i++) __cpuid((int*)&regs[i * 4], 0x80000002 + i);
-#else
+#elif defined(__x86_64__) || defined(__i386__)
     unsigned a, b, c, d;
     if (__get_cpuid(0x80000000, &a, &b, &c, &d) && a >= 0x80000004u)
         for (int i = 0; i < 3; i++) __get_cpuid(0x80000002 + i, &regs[i * 4], &regs[i * 4 + 1], &regs[i * 4 + 2], &regs[i * 4 + 3]);
+#else
+    /* no CPUID off x86: the brand stays empty in the session line (the thread count still follows) */
 #endif
     memcpy(cpu, regs, sizeof regs);
     cpu[48] = 0;
