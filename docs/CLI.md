@@ -22,7 +22,7 @@ Everything Cubic.Heroes manages lives in one folder, the **installation root**:
 | `backups/saves/` | save backups (made before every update, or by you) |
 | `data/cache/` | shader and pipeline caches, the compiler's object cache, its Zig caches |
 | `logs/` | the game's log, the worker's logs, crash and hang reports (`logs/crash/`) |
-| `downloads/` | downloaded updates |
+| `downloads/` | downloaded updates (`<version>/`: the package with its signed `release.json` and `release.json.sig`), and the launcher update's own: `launcher-new/` (staged), `launcher-rollback/` (the launcher the last update replaced), `launcher-helper/` (the program that swaps them), `launcher-update.json` (an update under way), `launcher-update-last.json` (how the last one ended) |
 | `data/tmp/` | temporary files of the conversion and of updates |
 
 **By default the root is the folder `CubicHeroes` is in.** The whole folder can be moved or copied to another place
@@ -40,7 +40,7 @@ came from).
 2. the environment variable `CUBIC_INSTALL_DIR`
    (a relative path in either is taken from the current folder);
 3. `cubicheroes-root.txt` beside `CubicHeroes`: one line, a folder (a relative path is taken from `CubicHeroes`'s
-   folder) -- what the launcher's "Choose another install folder" and `--remember` write;
+   folder) -- what the launcher's "Change the installation folder" (Install / Manage) and `--remember` write;
 4. the folder `CubicHeroes` is in.
 
 Paths may contain spaces and any Unicode characters. A root that can't be written (a read-only or protected folder,
@@ -48,7 +48,7 @@ a full drive) is reported at once -- the window says so; the command line exits 
 
 **An earlier installation** (Cubic.Heroes before M11.2 kept its install in `%LOCALAPPDATA%\Cubic.Heroes`, or
 `~/Games/Cubic.Heroes`, and its preferences in `%APPDATA%\CubicHeroes`): nothing is moved or deleted. Either use it
-where it is (`--install-dir` that folder, with `--remember`, or the launcher's "Choose another install folder"), or
+where it is (`--install-dir` that folder, with `--remember`, or the launcher's "Change the installation folder"), or
 copy it into the new folder with `--migrate-from PATH` -- your saves, settings, builds and caches copied and checked,
 the original left exactly as it was (delete it yourself once you are happy). The launcher offers both when it finds
 one.
@@ -61,9 +61,11 @@ One command at a time; options may follow in any order. `--opt=value` and `--opt
 |---|---|
 | *(none)*, `--launcher` | open the launcher's window |
 | `--play` | start the game directly, with no launcher window; `CubicHeroes` waits for it and exits with the game's own exit status. The game runs in a job of `CubicHeroes`'s: a caller that ends `CubicHeroes` ends the game too |
-| `--install --disc PATH --keys PATH` | install from your disc image (or disc folder) and keys file, headless; resumes an interrupted install. **Does nothing if the game is already installed** (`--repair` rebuilds it from the disc anyway) |
+| `--install --disc PATH [--keys PATH] [--rpcs3 PATH]` | install from your disc image (or disc folder), headless; the program's keys are found beside the disc or where they were found before, unless given; resumes an interrupted install. **Does nothing if the game is already installed** (`--repair` rebuilds it from the disc anyway) |
 | `--update` | bring the game up to date with this version of Cubic.Heroes (after you put a newer `CubicHeroes` in the folder): your saves backed up, then rebuilt **only if the tools changed** ("Already up to date: nothing rebuilt" otherwise) |
-| `--check-update` | look for a newer release (nothing downloaded) |
+| `--check-update` | look for a newer release on the installation's update channel (the setting `LAUNCHER_UPDATE_CHANNEL`: a beta's default includes test releases); nothing downloaded |
+| `--apply-update` | **install the newer release** (0.2.0-beta.4): download it if it isn't already, check it again against the release's signature (the trusted key, a newer version, this system's package of this installation's kind, its size and SHA-256), stage it inside the folder, then **exit**: a helper replaces the launcher's own files a few seconds later, checks the new launcher (`--version`: the launcher and its worker are the new version) and keeps it -- or puts this one back if anything fails. Refused while the game runs (exit 5). Then `--update` brings the game up to date. `--status` says how it ended |
+| `--rollback-launcher` | put back the launcher the last update replaced (kept in `downloads/launcher-rollback/`), the same way; the newer one is kept there in turn |
 | `--prepare-shaders` | prepare the shaders and pipelines the game needs before play, headless (resumes where a stopped one left off) |
 | `--rebuild-shaders` | prepare them again from scratch |
 | `--status` | the installation, its build, its settings and its shader cache |
@@ -75,9 +77,11 @@ One command at a time; options may follow in any order. `--opt=value` and `--opt
 | Option | |
 |---|---|
 | `--install-dir PATH` | the installation root (section 1); `--remember` keeps it |
-| `--disc PATH`, `--keys PATH` | for `--install`. The keys file is read by the decryption step only; its contents never appear in output, logs or arguments passed on |
+| `--disc PATH`, `--keys PATH`, `--rpcs3 PATH` | for `--install`. `--keys`: a keys file, a folder or ZIP of key files, or an EBOOT.elf; read by the decryption step only, its contents never appear in output, logs or arguments passed on. `--rpcs3`: your own RPCS3, asked to decrypt the program (optional) |
+| `--disc-key PATH` | for `--install` from an **encrypted** ISO (a raw rip): its disc key, as a file -- a `.dkey` (32 hexadecimal digits), a `.key` (16 bytes) or an IRD file (which needs a `D1` line in the keys file). Never the key itself on the command line. Not needed for a decrypted ISO, an ISO rebuilt from the disc's folder, or the folder |
 | `--json` | machine-readable output (section 3) |
 | `--no-gui` | never open a window: with no command it is an error (exit 2) instead of the launcher |
+| `--or-launcher` | with `--play`, for other launchers (RecompLauncher's start): open the launcher's window instead when the game isn't installed in the folder yet (its setup: your disc and keys) or isn't yet brought up to date with this version (the window does it, then you play from it); otherwise `--play` as without it. Without `--play`: exit 2 |
 | `--persist` | keep `--play`'s display options and `--set` values as settings |
 | `--fullscreen`, `--windowed`, `--borderless` | the display mode for `--play` (fullscreen: exclusive, at the display's current mode) |
 | `--width N --height N` | the window's size for `--play` (windowed; together); the window's remembered place and size are left as they were |
@@ -110,14 +114,31 @@ With `--json`:
 - `--install`, `--update`, `--prepare-shaders`, `--rebuild-shaders`, `--migrate-from`: the operation's **events as
   JSON lines**, as the worker sends them (docs/M9_WORKER_PROTOCOL.md section 2: `hello`, `plan`, `stage`,
   `progress` with `overall` 0-1 and `eta`, `log`, and last `result`), then, if it failed, the failure object above.
-- `--play`: `{"ev":"started","pid":N,"game":PATH}` once the game runs, `{"ev":"ended","exit":N}` when it ends.
+- `--play`: `{"ev":"started","pid":N,"game":PATH}` once the game runs, `{"ev":"ended","exit":N}` when it ends (with
+  `"why"` for a status section 5 explains, such as 70).
+
+**Installing an update** (0.2.0-beta.4; the window's **Restart and update** does the same):
+- Nothing of the working installation changes while an update downloads or is checked: the download goes into
+  `downloads/<version>/`, and the new package is unpacked into `downloads/launcher-new/` (an AppImage: copied beside
+  the AppImage as `.<its name>.new`) only after every check.
+- The swap replaces only the launcher's own items (section 1's first row): never `builds/`, `data/`, `config/`,
+  `backups/`, `logs/` or anything else in the folder. Each step is recorded; the launcher's program is replaced last,
+  in one step, so a launcher is always there to start. An AppImage installation's AppImage file is replaced in one
+  step and keeps its name and place (shortcuts keep working).
+- A crash or a power cut part-way is put right at the next start of `CubicHeroes` (the window or a command): the
+  previous launcher put back, or a finished update kept. A command started meanwhile exits with status 5 and says
+  so: run it again a moment later.
+- No administrator or root rights: everything is inside the folder.
 
 `--status --json` holds: `cubicheroes` (the version), `install_dir`, `install_dir_from` (which of section 1's rules
 chose it), `writable`, `installed`, `game` (the game's program, when installed), `install` (what the folder holds:
 `kind` none / partial / slots / setup-app, ...), and when installed `builds` (`active`, `previous`, `retention`,
 `builds`), `shaders` (the cache's state for this GPU and driver: `cache` is `"reused"` when valid, else why not;
 `comprehensive_done`; `coverage.pipelines` ...) and `settings` (each setting's value, the file's `path`,
-`problems`).
+`problems`); and `launcher_update`: `version`, `kind` (zip, tar.xz or appimage), `ready` (a downloaded newer
+version that `--apply-update` would install), `rollback` (the launcher `--rollback-launcher` would put back),
+`last` (how the last update of the launcher ended: `result` updated / restored / busy, `version`, `why`) and
+`interrupted` (an update a crash left: the next start puts it right).
 
 ## 4. Settings
 
@@ -160,12 +181,22 @@ own rules: it plays on its own test saves (`data/devmode/gamedata`), never yours
 | 5 | busy (another operation holds this installation: a preparation, an update, the game running) |
 | 6 | cancelled (Ctrl+C, the console closed, the calling launcher ended `CubicHeroes`) |
 | 7 | the installation folder can't be used (read-only, protected, or not enough free space) |
+| 8 | RecompLauncher manages this installation's updates (`managed_elsewhere`): `--check-update`, `--apply-update` and `--rollback-launcher` are off (docs/RECOMPLAUNCHER.md section 4) |
 
 `--play` passes the game's status on; a game that crashed exits with the system's code for it (on Windows, an
-NTSTATUS such as `0xC0000005`).
+NTSTATUS such as `0xC0000005`). One status of the game's own:
+
+| Game status | Means |
+|---|---|
+| 70 | **the graphics didn't start in time**: the window or the graphics driver never finished starting, and the game ended itself instead of waiting with no window. Its log (`logs/game.log`) names the step that stalled ("stalled at the graphics backend: the Vulkan device (the GPU driver)", ...) and `logs/crash/startup-<time>.txt` keeps the message. `--play` prints an explanation on stderr (with `--json`: the `ended` event's `why`); the launcher's window shows it when a game it started ends so. Usually a graphics driver or window-system problem: update the driver, close overlay or recording tools, restart the computer |
+
+The time allowed: 120 seconds on Windows (and no limit while a debugger is attached to the game), 30 seconds on Linux;
+`DOTHEROES_STARTUP_TIMEOUT_S` (an environment variable, seconds; 0: no limit) changes it. It covers the window's and
+the graphics device's start only: shader preparation (`--prepare-shaders`) and the game's own loading after the
+graphics have started are never cut short by it.
 
 The `code` names in JSON are the worker's (docs/M9_WORKER_PROTOCOL.md section 4) plus `usage`, `no_install`,
-`no_game`, `no_worker`, `root_not_writable`.
+`no_game`, `no_worker`, `root_not_writable`, `managed_elsewhere`.
 
 ## 6. Integrating with a launcher or frontend
 
@@ -205,6 +236,10 @@ A frontend that keeps several installations, or keeps them outside the program's
 ```
 "<folder>\CubicHeroes.exe" --install-dir "E:\Cubic.Heroes copies\speedrun" --play --fps 30
 ```
+
+**RecompLauncher**: every package carries a `recomplauncher.json`, which starts the game with `--play --or-launcher`
+and passes its settings as session options; its own updates replace this launcher's in the installations it
+manages (exit code 8 above). See docs/RECOMPLAUNCHER.md.
 
 **Linux** (same commands, `CubicHeroes` instead of `CubicHeroes.exe`): see docs/LINUX_PACKAGING.md for the AppImage,
 whose installation root is a writable folder outside the image.

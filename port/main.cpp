@@ -45,6 +45,9 @@ extern "C" void dev_waver_init(void);   /* phys_hooks.cpp */
 extern "C" void dotheroes_ui_assets_init(void); /* ui_assets.cpp */
 namespace prompts { void start(const char* elf); void set_choice(const char* v); }   /* prompts.cpp (M11.2g) */
 extern "C" void dotheroes_audio_hooks_init(void); /* audio_hooks.cpp */
+extern "C" void dotheroes_paircache_init(void);   /* pair_cache.cpp: DOTHEROES_NATIVE_PAIRCACHE */
+extern "C" void dotheroes_sweep_init(void);       /* axis_sweep.cpp: DOTHEROES_NATIVE_SWEEP */
+extern "C" void dotheroes_interp_init(void);      /* debris_interp.cpp: DOTHEROES_DEBRIS_INTERP */
 #include "native/memtest.h"
 #include "ps3emu/ps3_strict.h"
 #include "ps3emu/ps3_ftrace.h"
@@ -118,6 +121,7 @@ void     ps3_load_prx_modules(void);
 
 extern const char* ppu_vfs_root;              /* host dir the PS3 mount points map into */
 void     ps3_host_quit(const char* why);      /* cellSysutil.c: REQUEST_EXITGAME, then exit 0 */
+void     cellGame_init_from_paramsfo(const char* sfo_path);   /* cellGame.c: title id, category, version */
 
 /* sys_ppu_thread.c: the main thread's stack, as sys_ppu_thread_get_stack_information
  * reports it. Left at 0 it names VM_STACK_BASE, the first created thread's stack. */
@@ -177,6 +181,7 @@ extern "C" void rsx_vulkan_backend_present_begin(void);
 extern "C" void rsx_vulkan_backend_present_finish(void);
 extern "C" int  rsx_vulkan_backend_pump_messages(void);
 extern "C" int  rsx_vulkan_backend_window_rect(int out[5]);   /* M10.1: the window's place, kept for next time */
+extern "C" const char* rsx_vk_init_stage(void);   /* M11.4 (W-2): where the backend's start is, for the start-up watch */
 #  define rsx_backend_init    rsx_vulkan_backend_init
 #  define rsx_backend_present rsx_vulkan_backend_present
 #  define rsx_backend_pump    rsx_vulkan_backend_pump_messages
@@ -480,36 +485,94 @@ static inline void ft_walker(uint32_t what, uint64_t t0)
 
 /* M11.4: the graphics' start watched. Opening the window and the Vulkan device takes a second or two; when the window
  * system or the GPU driver never answers (a stalled XWayland did: SDL waited in XIfEvent for its window's map), the
- * thread starting them can't be interrupted -- so after DOTHEROES_STARTUP_TIMEOUT_S (30 s; 0: no watch) the game says
- * why in its log and in logs/crash/startup-<time>.txt (a developer build also dumps every thread), and ends with
- * status 70, which CubicHeroes --play passes on, instead of hanging with no window and no word. Release builds too:
- * their diag watchdog is the developer build's only. */
+ * thread starting them can't be interrupted -- so after DOTHEROES_STARTUP_TIMEOUT_S the game says why and where in
+ * its log and in logs/crash/startup-<time>.txt (a developer build also dumps every thread), and ends with status 70,
+ * which CubicHeroes --play passes on and the launcher explains, instead of hanging with no window and no word.
+ * Release builds too: their diag watchdog is the developer build's only.
+ * The owner's decision (the Windows review's W-2): Linux 30 s; Windows 120 s -- a healthy start can be slow there (the
+ * first device after a driver update, an antivirus scanning the pipeline cache, a capture tool's layers) and the
+ * stalled window system the watch is for doesn't exist -- and on Windows never while a debugger is attached (a start
+ * stopped in a debugger is no hang). 0 turns it off. It covers the window and the backend's start only: it stops at
+ * the graphics' success, before the renderer's shader warm-up, and `--prepare` never arms it. */
 #define DOTHEROES_EXIT_STARTUP 70
+#ifdef _WIN32
+#  define DOTHEROES_STARTUP_DEFAULT_S 120
+#else
+#  define DOTHEROES_STARTUP_DEFAULT_S 30
+#endif
 static std::atomic<int> s_graphics_started{ 0 };
+static std::atomic<const char*> s_startup_stage{ "the window system (SDL's video, opened on the main thread)" };
+static std::chrono::steady_clock::time_point s_startup_t0;
 static void startup_watch(void);
 /* the watch starts once, before the first thing that asks the window system (the display's refresh, on the main
  * thread; else the backend's own start) */
 static void startup_watch_begin(void)
 {
     static std::once_flag once;
-    std::call_once(once, [] { std::thread(startup_watch).detach(); });
+    std::call_once(once, [] {
+        s_startup_t0 = std::chrono::steady_clock::now();
+        std::thread(startup_watch).detach();
+    });
+}
+
+static int startup_timeout_s(void)
+{
+    const char* e = getenv("DOTHEROES_STARTUP_TIMEOUT_S");
+    return e && *e ? atoi(e) : DOTHEROES_STARTUP_DEFAULT_S;
+}
+
+/* where the start is: the host's own step, or inside the backend's start its own stage (rsx_vk_init_stage) */
+static void startup_stage(char* out, size_t n)
+{
+    const char* host = s_startup_stage.load();
+#if defined(PS3RECOMP_RSX_VULKAN)
+    if (!strcmp(host, "the graphics backend")) {
+        snprintf(out, n, "the graphics backend: %s", rsx_vk_init_stage());
+        return;
+    }
+#endif
+    snprintf(out, n, "%s", host);
 }
 
 static void startup_watch(void)
 {
-    const char* e = getenv("DOTHEROES_STARTUP_TIMEOUT_S");
-    const int secs = e && *e ? atoi(e) : 30;
-    if (secs <= 0) return;
-    for (int i = 0; i < secs * 10; i++) {
+    const int secs = startup_timeout_s();
+    if (secs <= 0) {
+        dh_log(DH_LOG_INFO, "startup", "the start-up watch is off (DOTHEROES_STARTUP_TIMEOUT_S=0)");
+        return;
+    }
+#ifdef _WIN32
+    bool told = false;
+#endif
+    for (;;) {
         if (s_graphics_started.load()) return;
+        const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_startup_t0).count();
+        if (el >= secs) {
+#ifdef _WIN32
+            if (IsDebuggerPresent()) {   /* stopped in a debugger: wait for as long as the start takes */
+                if (!told) {
+                    char stage[200];
+                    startup_stage(stage, sizeof stage);
+                    dh_log(DH_LOG_INFO, "startup", "a debugger is attached: the graphics' start (at %s) is not ended "
+                           "after %d s", stage, secs);
+                    told = true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                continue;
+            }
+#endif
+            break;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     if (s_graphics_started.load()) return;
     const char* drv = getenv("SDL_VIDEODRIVER");
-    char why[400];
-    snprintf(why, sizeof why, "the graphics did not finish starting in %d s: the window system or the GPU driver did "
-             "not answer (SDL video driver: %s; the [RSX vulkan] lines above say how far it got). Ending with status %d "
-             "instead of waiting with no window.", secs, drv && *drv ? drv : "SDL's choice", DOTHEROES_EXIT_STARTUP);
+    char stage[200];
+    startup_stage(stage, sizeof stage);
+    char why[600];
+    snprintf(why, sizeof why, "the graphics did not finish starting in %d s, stalled at %s: the window system or the "
+             "GPU driver did not answer (SDL video driver: %s). Ending with status %d instead of waiting with no window.",
+             secs, stage, drv && *drv ? drv : "SDL's choice", DOTHEROES_EXIT_STARTUP);
     dh_log(DH_LOG_ERROR, "startup", "%s", why);
     diag_dump_all_threads("startup: the graphics' start did not finish");   /* a developer build's report */
     if (const char* dir = getenv("DIAG_CRASH_DIR"); dir && *dir) {
@@ -534,10 +597,19 @@ static DWORD WINAPI frame_clock(LPVOID)
     if (!title || !*title) title = "ps3recomp";
 
     startup_watch_begin();
+    /* DOTHEROES_STARTUP_TEST_STALL_S: a test's stall inside the watched start (tests/startup_watch_check.py) */
+    if (const char* st = getenv("DOTHEROES_STARTUP_TEST_STALL_S"); st && atoi(st) > 0) {
+        s_startup_stage.store("a test's stall (DOTHEROES_STARTUP_TEST_STALL_S)");
+        std::this_thread::sleep_for(std::chrono::seconds(atoi(st)));
+    }
+    s_startup_stage.store("the graphics backend");
     int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
     s_graphics_started.store(1);
+    s_startup_stage.store("started");
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
+    dh_log(DH_LOG_INFO, "startup", "the graphics started in %.2f s (the start-up watch: %d s)",
+           std::chrono::duration<double>(std::chrono::steady_clock::now() - s_startup_t0).count(), startup_timeout_s());
     std::thread(vblank_clock).detach();
 
     unsigned  last_flip = 0;
@@ -949,6 +1021,29 @@ static void set_default_env(const char* name, const std::string& value)
 }
 
 static std::string s_installed_elf;
+/* the program a build was lifted from (config/programs/<region>-<version>/, its program.json; the pipeline defines it for another program) */
+#ifndef DOTHEROES_PROGRAM_ID
+#define DOTHEROES_PROGRAM_ID "BLUS30490-01.00"
+#endif
+static std::string s_program_mismatch;   /* the build.cfg's DOTHEROES_PROGRAM, when it is not this build's */
+
+/* port/program_addrs.h's PA_RT: v1.00's address of the game -> the program this build is of, for port/'s prebuilt
+ * library (its table is this file's, compiled with the program's config/programs/<program>/port_addrs.inc) */
+#include "program_addrs.h"
+extern "C" uint32_t dotheroes_program_addr(uint32_t v100)
+{
+#ifdef DOTHEROES_PROGRAM_ADDRS
+    for (const program_addrs::Pair& p : program_addrs::kTable)
+        if (p.v100 == v100 && v100) return p.here;
+    fprintf(stderr, "ERROR: the game's address 0x%08X (v1.00) has no counterpart in the program %s: this build's "
+            "native library and its program table do not belong together. Repair the game in the launcher (Install / Manage).\n",
+            v100, DOTHEROES_PROGRAM_ID);
+    fflush(stderr);
+    _Exit(3);
+#else
+    return v100;
+#endif
+}
 
 /* <install>/dotheroes.cfg: the player's settings, written by the setup app, as
  * NAME=value lines (# comments). They are environment defaults: a variable
@@ -1041,6 +1136,21 @@ static const char* installed_defaults(void)
         s_log_path = log;
     }
     s_installed_elf = data + "/disc/PS3_GAME/USRDIR/EBOOT.elf";
+    /* beta.6: a build of the official update's program (its build.cfg: DOTHEROES_PROGRAM, and DOTHEROES_UPDATE_DIR
+     * relative to the install): the update's decrypted program -- its USRDIR/EBOOT.elf, beside the package's EBOOT.BIN
+     * as the disc's is beside its own -- is the one loaded; the disc stays the game's /dev_bdvd; the update's folder is
+     * its /dev_hdd0/game/<title>/ with a patch boot (ps3recomp 0177, cellGame.c). None: the disc's program, as
+     * before. A build.cfg naming another program than the one this build was made from stops the start (main). */
+    if (const char* want = getenv("DOTHEROES_PROGRAM"); want && *want && strcmp(want, DOTHEROES_PROGRAM_ID) != 0)
+        s_program_mismatch = want;
+    if (const char* u = getenv("DOTHEROES_UPDATE_DIR"); u && *u && s_program_mismatch.empty()) {
+        std::filesystem::path p(u);
+        if (p.is_relative()) p = std::filesystem::path(root) / p;
+        const std::string upd = p.lexically_normal().generic_string();
+        set_default_env("PS3_GAME_UPDATE_DIR", upd);
+        set_default_env("PS3_VFS_ROOT", data + "/disc");
+        s_installed_elf = upd + "/USRDIR/EBOOT.elf";
+    }
     /* M11.0 (docs/M11_PLAN.md section 3.2): developer mode plays on test saves of its own -- the player's saves, system
      * data and trophies (data/gamedata) are never opened while it is on. Otherwise the roots set here are defaults
      * (a test may set its own). */
@@ -1511,6 +1621,11 @@ int main(int argc, char** argv)
     }
     const char* elf = argc >= 2 ? argv[1] : installed_defaults();
     devtools_gate(argc < 2);   /* M11.1: an installed game's test switches that change the game need developer mode */
+    if (!s_program_mismatch.empty()) {
+        fprintf(stderr, "This build is of the game's program %s, but its settings name %s.\nRepair the game in the "
+                "launcher (Install / Manage).\n", DOTHEROES_PROGRAM_ID, s_program_mismatch.c_str());
+        return 2;
+    }
     if (argc < 2) {
         FILE* f = fopen(elf, "rb");
         if (!f) {
@@ -1549,6 +1664,10 @@ int main(int argc, char** argv)
      * default in their own init. */
     set_default_env("DOTHEROES_NATIVE_CD", "1");
     set_default_env("DOTHEROES_NATIVE_SOLVER", "1,2,4,5,6");
+    /* Issue #2: Bullet's pair cache and sweep and prune natively (byte-exact with the lifted functions), as the setup's
+     * settings write them; =0 in the environment or dotheroes.cfg runs either lifted, for comparison */
+    set_default_env("DOTHEROES_NATIVE_PAIRCACHE", "1");
+    set_default_env("DOTHEROES_NATIVE_SWEEP", "1");
 #if defined(DOTHEROES_NO_LIFTED_SPU)
     /* M6 (docs/OPENAL_MIGRATION_PLAN.md section 10.6): this release links no lifted SPU program, so a switch that
      * asks for one is set back to the native path, with a line saying so (the comparison build,
@@ -1641,6 +1760,9 @@ int main(int argc, char** argv)
     waver_game_init();               /* native/waver_game.cpp: DOTHEROES_NATIVE_WAVER */
     dotheroes_ui_assets_init();      /* ui_assets.cpp: the save-data screen's font and prompt images */
     dotheroes_audio_hooks_init();    /* audio_hooks.cpp: DOTHEROES_AUDIO_TRACE */
+    dotheroes_paircache_init();      /* pair_cache.cpp: DOTHEROES_NATIVE_PAIRCACHE (default 1, above) */
+    dotheroes_sweep_init();          /* axis_sweep.cpp: DOTHEROES_NATIVE_SWEEP (default 1, above) */
+    dotheroes_interp_init();         /* debris_interp.cpp: DOTHEROES_DEBRIS_INTERP (off unless set) */
 #if defined(PS3RECOMP_SPU_INTERPRETER) && !PS3RECOMP_SPU_INTERPRETER
     /* DOTHEROES_R8_INTERP_TEST=1 (R8, docs/NATIVE_R8.md): ask for the SPU
      * interpreter this build does not have, as SPU code with no lift would --
@@ -1712,6 +1834,11 @@ int main(int argc, char** argv)
 
     derive_vfs_root(elf);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
+    /* an installed update (PS3_GAME_UPDATE_DIR): the disc's PARAM.SFO read, so the patch boot finds its title */
+    if (const char* u = getenv("PS3_GAME_UPDATE_DIR"); u && *u) {
+        cellGame_init_from_paramsfo((std::string(ppu_vfs_root) + "/PS3_GAME/PARAM.SFO").c_str());
+        printf("[boot] program %s with the update in %s\n", DOTHEROES_PROGRAM_ID, u);
+    }
 
     ppu_recomp_register();   /* lifted function table -> address map */
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
