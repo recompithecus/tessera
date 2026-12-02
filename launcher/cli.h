@@ -13,6 +13,7 @@
 //   6 cancelled (Ctrl+C, the console closed, the calling launcher ended us)
 //   7 the installation folder can't be used (read-only, protected, or not enough free space)
 #pragma once
+#include "game_exit.h"   // the game's exit statuses explained (M11.4, the review's W-2)
 #include <cerrno>
 #include <chrono>
 #ifdef _WIN32
@@ -27,7 +28,8 @@
 namespace cli {
 
 enum Exit : int { kOk = 0, kFailed = 1, kUsage = 2, kNotInstalled = 3, kPrerequisite = 4, kBusy = 5, kCancelled = 6,
-                  kRoot = 7 };
+                  kRoot = 7, kManaged = 8,
+                  kOpenLauncher = -1 };   // internal: --play --or-launcher hands over to the window (never an exit status)
 
 #ifndef CUBIC_VERSION
 #define CUBIC_VERSION "0.0.0-dev"
@@ -36,12 +38,15 @@ enum Exit : int { kOk = 0, kFailed = 1, kUsage = 2, kNotInstalled = 3, kPrerequi
 struct Args {
     std::string command;                     // the one command (see usage()); empty: the launcher's window
     std::string install_dir, disc, keys, from;
+    std::string disc_key;                    // 0.2.0-beta.5: an encrypted ISO's disc key, a FILE (.dkey, .key, IRD)
+    std::string rpcs3;                       // beta.6: the player's own RPCS3, to decrypt the game's program with
     bool json = false, no_gui = false, persist = false, remember = false, repair = false;
+    bool or_launcher = false;                // --play --or-launcher: the window instead, when the game isn't ready
     std::vector<std::string> sets;           // --set KEY=VALUE, in order
     std::string display, fps, vsync;         // --play's display for this session (DOTHEROES_* settings)
     std::string resolution;                  // M11.2f: --resolution, the rendering resolution (native or WxH)
     int width = 0, height = 0;
-    bool window_flags = false;               // --after-update, --show, --nav-test, --page: options of the window
+    bool window_flags = false;               // --after-update, --show, --nav-test, --nav-size, --page: the window's
     std::string error;                       // a usage error
 };
 
@@ -56,11 +61,17 @@ static const char* kUsageText =
     "  --launcher             open the launcher's window (the default)\n"
     "  --play                 start the game directly, without the launcher's window; waits for it and exits with\n"
     "                         the game's exit status\n"
-    "  --install              install from --disc and --keys (headless); does nothing if already installed\n"
+    "  --install              install from --disc (headless); does nothing if already installed\n"
     "                         (add --repair to rebuild from the disc anyway)\n"
     "  --update               bring the game up to date with this version of Cubic.Heroes: rebuilt only if the\n"
     "                         tools changed (your saves are backed up first)\n"
-    "  --check-update         look for a newer release of Cubic.Heroes (nothing downloaded)\n"
+    "  --check-update         look for a newer release of Cubic.Heroes on the installation's update channel\n"
+    "                         (nothing downloaded)\n"
+    "  --apply-update         download the newer release (if it isn't already), check it against the release's\n"
+    "                         signature and install it: CubicHeroes exits, and the update finishes a few seconds\n"
+    "                         later; --status says how it ended. Then --update brings the game up to date\n"
+    "  --rollback-launcher    put back the launcher the last update replaced (kept by it); the newer one is kept\n"
+    "                         in turn\n"
     "  --prepare-shaders      prepare the shaders and pipelines the game will need (headless)\n"
     "  --rebuild-shaders      prepare them again from scratch\n"
     "  --status               the installation, its build, its settings and its shader cache\n"
@@ -74,11 +85,18 @@ static const char* kUsageText =
     "  --install-dir PATH     the installation folder (default: the folder CubicHeroes is in); --remember keeps it\n"
     "                         for the next start (cubicheroes-root.txt beside CubicHeroes)\n"
     "  --disc PATH            the disc image (.iso) or disc folder, for --install\n"
-    "  --keys PATH            the keys file, for --install (read, never copied, never shown)\n"
+    "  --keys PATH            the game program's keys, for --install: a keys file, a folder or ZIP of key files,\n"
+    "                         or an EBOOT.elf you decrypted (read, never copied, never shown). Without it, the keys\n"
+    "                         are looked for beside the disc and where they were found before\n"
+    "  --rpcs3 PATH           your own RPCS3, to decrypt the game's program with (optional; never required)\n"
+    "  --disc-key PATH        an encrypted ISO's disc key, for --install: a .dkey, .key or IRD file (never the key\n"
+    "                         itself on a command line; read, never copied, never shown)\n"
     "  --json                 machine-readable output: one JSON object (--status, --version, --set ...), or the\n"
     "                         operation's events as JSON lines (--install, --update, --prepare-shaders ...)\n"
     "  --no-gui               never open a window (errors are reported here instead)\n"
     "  --persist              keep --play's display options and --set values as settings\n"
+    "  --or-launcher          with --play: open the launcher's window instead when the game isn't installed yet (its\n"
+    "                         setup) or isn't yet brought up to date with this version -- for other launchers\n"
     "\n"
     "Display options for --play (this session only unless --persist):\n"
     "  --fullscreen | --windowed | --borderless\n"
@@ -142,6 +160,8 @@ static Args parse(const std::vector<std::string>& av)
         else if (o == "--install") set_command("install");
         else if (o == "--update") set_command("update");
         else if (o == "--check-update") set_command("check-update");
+        else if (o == "--apply-update") set_command("apply-update");
+        else if (o == "--rollback-launcher") set_command("rollback-launcher");
         else if (o == "--prepare-shaders") set_command("prepare-shaders");
         else if (o == "--rebuild-shaders") set_command("rebuild-shaders");
         else if (o == "--status") set_command("status");
@@ -150,10 +170,13 @@ static Args parse(const std::vector<std::string>& av)
         else if (o.rfind("--set=", 0) == 0) a.sets.push_back(o.substr(6));
         else if (o == "--install-dir") a.install_dir = value("a folder");
         else if (o == "--disc") a.disc = value("a disc image or folder");
-        else if (o == "--keys") a.keys = value("a keys file");
+        else if (o == "--keys") a.keys = value("a keys file, a folder or ZIP of key files, or an EBOOT.elf");
+        else if (o == "--rpcs3") a.rpcs3 = value("an RPCS3 program");
+        else if (o == "--disc-key") a.disc_key = value("a disc key file");
         else if (o == "--json") a.json = true;
         else if (o == "--no-gui") a.no_gui = true;
         else if (o == "--persist") a.persist = true;
+        else if (o == "--or-launcher") a.or_launcher = true;
         else if (o == "--remember") a.remember = true;
         else if (o == "--repair") a.repair = true;
         else if (o == "--fullscreen") a.display = "exclusive";
@@ -179,7 +202,10 @@ static Args parse(const std::vector<std::string>& av)
         }
         // the launcher window's own options (reviews, the controller test, the update's restart)
         else if (o == "--after-update" || o == "--update-failed" || o == "--after-game") a.window_flags = true;
-        else if (o == "--show" || o == "--nav-test" || o == "--page") { value("a value"); a.window_flags = true; }
+        else if (o == "--show" || o == "--nav-test" || o == "--nav-size" || o == "--page") {
+            value("a value");
+            a.window_flags = true;
+        }
         else if (a.error.empty()) a.error = "unknown option " + av[i] + " (--help lists them)";
     }
     const bool display0 = !a.display.empty() || !a.fps.empty() || !a.vsync.empty() || a.width || a.height || !a.resolution.empty();
@@ -190,6 +216,7 @@ static Args parse(const std::vector<std::string>& av)
     if (a.error.empty() && display && a.command != "play" && !a.persist)
         a.error = "the display options apply to --play (or keep them with --persist)";
     if (a.error.empty() && (a.width != 0) != (a.height != 0)) a.error = "--width and --height go together";
+    if (a.error.empty() && a.or_launcher && a.command != "play") a.error = "--or-launcher goes with --play";
     if (a.error.empty() && !a.resolution.empty() && a.resolution != "native") {   // M11.2f: WxH, as the settings take it
         int w = 0, h = 0;
         char tail = 0;
@@ -207,10 +234,10 @@ static Args parse(const std::vector<std::string>& av)
         if (!ok) a.error = "--fps takes 30 to 1000, display, or 0 (uncapped)";
         if (a.fps == "uncapped") a.fps = "0";
     }
-    if (a.error.empty() && a.command == "install" && !a.repair && (a.disc.empty() != a.keys.empty()))
-        a.error = "--install needs both --disc and --keys";
+    if (a.error.empty() && a.command == "install" && !a.repair && a.disc.empty() && (!a.keys.empty() || !a.rpcs3.empty()))
+        a.error = "--install needs --disc (the keys are found beside it, or given with --keys)";
     if (a.error.empty() && a.command == "install" && a.disc.empty() && a.repair)
-        a.error = "--install --repair needs --disc and --keys";
+        a.error = "--install --repair needs --disc";
     if (a.error.empty() && a.no_gui && (a.command.empty() || a.command == "launcher"))
         a.error = "--no-gui with nothing to do: give a command (--play, --status ...)";
     return a;
@@ -268,6 +295,7 @@ static int exit_for(const std::string& code)
                                           "keys_unreadable", "keys_empty", "wrong_key", "no_disc_copy", "no_crypto",
                                           "no_trusted_keys" };
     static const char* busy[] = { "already_preparing", "busy", "game_running" };
+    if (code == "managed_elsewhere") return kManaged;
     static const char* root[] = { "disk_space", "root_not_writable", "insufficient-space", "unsafe_path" };
     if (code == "cancelled") return kCancelled;
     if (code == "usage") return kUsage;
@@ -331,6 +359,7 @@ static int finish(const Args& a, const Run& r, const std::string& what)
 }
 
 static std::vector<std::string> install_arg() { return { "--install", g_root }; }
+static std::string update_channel(const Args& a);
 
 // ---- the commands ----
 
@@ -367,7 +396,9 @@ static int cmd_status(const Args& a, bool with_update)
         prep = worker(a, "prepare", { "--install", g_root, "--check" }, false);
         settings = worker(a, "settings", install_arg(), false);
     }
-    if (with_update) update = worker(a, "check-update", {}, false);
+    if (with_update) update = worker(a, "check-update", { "--channel", update_channel(a) }, false);
+    const Run lstate = worker(a, "launcher-state", launcher_update_args(), false);   // beta.4
+    const json::Value& L = lstate.result["data"];
     const std::string exe = inst ? game_exe(g_root) : std::string();
     if (a.json) {
         std::string o = "{\"ok\":true,\"cubicheroes\":" + json::quote(CUBIC_VERSION) + ",\"install_dir\":" + json::quote(g_root) +
@@ -379,6 +410,7 @@ static int cmd_status(const Args& a, bool with_update)
                      ? prep.result["data"] : prep.result) + ",\"settings\":" + json::dump(settings.result["data"]);
         }
         if (with_update) o += ",\"update\":" + json::dump(update.result);
+        o += ",\"launcher_update\":" + json::dump(L);
         printf("%s}\n", o.c_str());
         return kOk;
     }
@@ -409,6 +441,15 @@ static int cmd_status(const Args& a, bool with_update)
             say(a, "Shaders: " + prep.result["message"].str("unknown"));
         }
     }
+    if (!L["ready"].is_null())
+        say(a, "Launcher update: version " + L["ready"]["version"].str() + " is downloaded and ready (--apply-update)");
+    if (!L["rollback"].is_null())
+        say(a, "Kept for the launcher's rollback: version " + L["rollback"]["version"].str() + " (--rollback-launcher)");
+    if (!L["last"].is_null())
+        say(a, "Last launcher update: " + L["last"]["result"].str() + (L["last"]["version"].str().empty() ? "" :
+            " (version " + L["last"]["version"].str() + ")") + (L["last"]["why"].str().empty() ? "" : " -- " +
+            L["last"]["why"].str()));
+    if (L["interrupted"].truthy()) say(a, "Launcher update: interrupted; the next start puts it right");
     if (with_update) {
         if (update.result["ok"].truthy()) {
             const json::Value& d = update.result["data"];
@@ -451,9 +492,16 @@ static int cmd_install(const Args& a)
     if (kind == "setup-app")
         return fail(a, kNotInstalled, "needs_migration", "This folder holds an older setup app's install: open the "
                                                           "launcher to move it into the current layout.");
-    if (a.disc.empty() || a.keys.empty())
-        return fail(a, kUsage, "usage", "--install needs --disc PATH and --keys PATH.");
-    std::vector<std::string> args = { "--disc", a.disc, "--keys", a.keys, "--install", g_root };
+    if (a.disc.empty())
+        return fail(a, kUsage, "usage", "--install needs --disc PATH (and --keys PATH, unless the keys are beside the "
+                                        "disc or were found before).");
+    std::vector<std::string> args = { "--disc", a.disc, "--install", g_root };
+    g_prefs.load();   // the window's remembered key source and RPCS3 (only their paths), read here
+    if (!a.keys.empty()) { args.push_back("--keys"); args.push_back(a.keys); }   // beta.6: else found beside the disc
+    if (!g_prefs.keys.empty() && g_prefs.keys != a.keys) { args.push_back("--key-source"); args.push_back(g_prefs.keys); }
+    const std::string rp = !a.rpcs3.empty() ? a.rpcs3 : g_prefs.rpcs3;
+    if (!rp.empty()) { args.push_back("--rpcs3"); args.push_back(rp); }
+    if (!a.disc_key.empty()) { args.push_back("--disc-key"); args.push_back(a.disc_key); }   // an encrypted ISO
     if (kind == "partial") args.push_back("--resume");
     say(a, "Installing into " + g_root + " (this takes a while)...");
     const Run r = worker(a, "install", args, true);
@@ -470,20 +518,106 @@ static int cmd_update(const Args& a)
     say(a, "Bringing the game up to date with Cubic.Heroes " CUBIC_VERSION "...");
     const Run r = worker(a, "update", install_arg(), true);
     const int code = finish(a, r, "The update");
+    if (code == kOk) write_text(game_update_marker(), CUBIC_VERSION "\n");   // the window won't do it again
     if (code == kOk && !a.json)
         say(a, r.result["data"]["changed"].truthy() ? "Updated: build " + r.result["data"]["build"].str() + " is active."
                                                     : "Already up to date: nothing rebuilt.");
     return code;
 }
 
+// the installation's update channel (its setting; a beta's default: test releases too), as the window uses it
+static std::string update_channel(const Args& a)
+{
+    const Run s = worker(a, "settings", install_arg(), false);
+    const std::string c = s.result["data"]["settings"]["LAUNCHER_UPDATE_CHANNEL"]["value"].str();
+    if (c.empty()) return default_update_channel();   // no settings to read: the build's own default, as the window
+    return c == "prerelease" ? c : std::string("stable");
+}
+
+
+// 0.2.0-beta.5: an installation RecompLauncher manages (updates_managed_elsewhere(), main.cpp) gets its updates from
+// RecompLauncher; this launcher's own updater refuses, so the two never change the same folder (exit 8)
+static int refuse_managed(const Args& a)
+{
+    return fail(a, kManaged, "managed_elsewhere", "RecompLauncher installs this installation's updates, so this "
+                "launcher's own updater is off (the two must never change the same folder). Update it from "
+                "RecompLauncher; or, to manage it here instead, delete " + std::string(kRecompMark) +
+                " from the installation folder (outside RecompLauncher).");
+}
+
 static int cmd_check_update(const Args& a)
 {
-    const Run r = worker(a, "check-update", {}, false);
+    if (updates_managed_elsewhere()) return refuse_managed(a);
+    const Run r = worker(a, "check-update", { "--channel", update_channel(a) }, false);
     const int code = finish(a, r, "The update check");
     if (code != kOk) return code;
     const json::Value& d = r.result["data"];
     if (a.json) printf("{\"ok\":true,\"update\":%s}\n", json::dump(d).c_str());
-    else say(a, d["version"].str().empty() ? "No newer release." : "Version " + d["version"].str() + " is available.");
+    else {
+        say(a, d["version"].str().empty() ? "No newer release." : "Version " + d["version"].str() + " is available.");
+        for (size_t i = 0; i < d["refused"].size(); i++)
+            say(a, "Refused: " + d["refused"][i]["tag"].str("?") + " -- " + d["refused"][i]["why"].str());
+    }
+    return kOk;
+}
+
+// beta.4: the launcher's own update, from the command line -- the same worker commands as the window's. This
+// process exits at once; the helper then swaps the launcher's files, checks the new one (its --version) and keeps
+// it or puts this one back. Nothing is started afterwards (no window).
+static int cmd_apply_update(const Args& a)
+{
+    if (updates_managed_elsewhere()) return refuse_managed(a);
+    const std::string channel = update_channel(a);
+    const Run c = worker(a, "check-update", { "--channel", channel }, false);
+    int code = finish(a, c, "The update check");
+    if (code != kOk) return code;
+    const json::Value& d = c.result["data"];
+    if (d["offline"].truthy()) return fail(a, kFailed, "offline", d["why"].str("No connection to the update server."));
+    if (!d["available"].truthy() && d["refused"].size() > 0) {   // a release that doesn't verify: never installed
+        const json::Value& r0 = d["refused"][(size_t)0];
+        return fail(a, kFailed, r0["code"].str("refused"), "The newest release (" + r0["tag"].str("?") + ") was refused: " +
+                    r0["why"].str("its signature isn't valid") + ". Nothing was installed.");
+    }
+    if (!d["available"].truthy() || !d["newer"].truthy()) {
+        if (a.json) printf("{\"ok\":true,\"installing\":false,\"version\":%s}\n", json::quote(CUBIC_VERSION).c_str());
+        else say(a, std::string("Up to date: version ") + CUBIC_VERSION + ".");
+        return kOk;
+    }
+    const std::string v = d["version"].str();
+    say(a, "Downloading version " + v + "...");
+    code = finish(a, worker(a, "download-update", { "--install", g_root, "--channel", channel, "--version", v }, true),
+                  "The download");
+    if (code != kOk) return code;
+    std::vector<std::string> args = launcher_update_args();
+    for (const char* x : { "--version", v.c_str() }) args.push_back(x);
+    args.push_back("--wait-pid");
+    args.push_back(std::to_string(this_pid()));
+    args.push_back("--no-restart");
+    const Run r = worker(a, "apply-update", args, true);
+    code = finish(a, r, "Installing the update");
+    if (code != kOk) return code;
+    if (a.json)
+        printf("{\"ok\":true,\"installing\":true,\"version\":%s,\"from\":%s}\n", json::quote(v).c_str(),
+               json::quote(CUBIC_VERSION).c_str());
+    else
+        say(a, "Installing version " + v + ": CubicHeroes exits now and the update finishes in a few seconds. Then "
+               "--version shows it, --status says how it ended, and --update brings the game up to date.");
+    return kOk;
+}
+
+static int cmd_rollback_launcher(const Args& a)
+{
+    if (updates_managed_elsewhere()) return refuse_managed(a);
+    std::vector<std::string> args = launcher_update_args();
+    args.push_back("--wait-pid");
+    args.push_back(std::to_string(this_pid()));
+    args.push_back("--no-restart");
+    const Run r = worker(a, "rollback-launcher", args, true);
+    const int code = finish(a, r, "Going back to the previous launcher");
+    if (code != kOk) return code;
+    const std::string v = r.result["data"]["version"].str();
+    if (a.json) printf("{\"ok\":true,\"installing\":true,\"version\":%s}\n", json::quote(v).c_str());
+    else say(a, "Putting back version " + v + ": CubicHeroes exits now and it is back in a few seconds.");
     return kOk;
 }
 
@@ -537,12 +671,32 @@ static std::vector<std::pair<std::string, std::string>> session_settings(const A
     return v;
 }
 
+// --play's end: the game's status (passed on as CubicHeroes's own); a status that means something to a player
+// (game_exit.h: 70, the graphics' start never finished) explained on stderr, and in the JSON event's "why"
+static void play_ended(const Args& a, int status)
+{
+    const launcher::GameExitNote* n = launcher::game_exit_note(status);
+    if (n) {
+        fprintf(stderr, "CubicHeroes: %s (status %d). %s\n", n->title, status, n->text);
+        fflush(stderr);
+    }
+    if (a.json)
+        printf("{\"ev\":\"ended\",\"exit\":%d%s}\n", status,
+               n ? (std::string(",\"why\":") + json::quote(std::string(n->title) + ": " + n->text)).c_str() : "");
+}
+
 static int cmd_play(const Args& a)
 {
     std::error_code ec;
-    if (!fs::exists(u8path(g_root) / "active.json", ec) && !fs::exists(u8path(g_root) / "game", ec))
+    const bool installed_here = fs::exists(u8path(g_root) / "active.json", ec) || fs::exists(u8path(g_root) / "game", ec);
+    // --or-launcher (other launchers; RecompLauncher's start): the window instead, when the game isn't installed yet
+    // (our setup: the disc and the keys, which no other launcher can pass) or isn't yet brought up to date with this
+    // version (the window does it at its start, with its progress, then the player plays from it)
+    if (a.or_launcher && (!installed_here || trimmed(read_text(game_update_marker(), 256)) != CUBIC_VERSION))
+        return kOpenLauncher;
+    if (!installed_here)
         return fail(a, kNotInstalled, "no_install", "Nothing is installed in " + g_root +
-                                                    ". Install with: CubicHeroes --install --disc PATH --keys PATH");
+                                                    ". Install with: CubicHeroes --install --disc PATH [--keys PATH]");
     const std::string exe = game_exe(g_root);
     if (!fs::is_regular_file(u8path(exe), ec))
         return fail(a, kPrerequisite, "no_game", "The game's program is missing (" + exe + "). Repair the installation: "
@@ -602,7 +756,7 @@ static int cmd_play(const Args& a)
     GetExitCodeProcess(pi.hProcess, &status);
     CloseHandle(pi.hProcess);
     if (job) CloseHandle(job);
-    if (a.json) printf("{\"ev\":\"ended\",\"exit\":%lu}\n", (unsigned long)status);
+    play_ended(a, (int)status);
     return (int)status;
 #else
     setenv("CUBIC_DIRECT_PLAY", "1", 1);
@@ -634,7 +788,7 @@ static int cmd_play(const Args& a)
     }
     const int status = forwarded ? kCancelled
                                  : WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
-    if (a.json) printf("{\"ev\":\"ended\",\"exit\":%d}\n", status);
+    play_ended(a, status);
     return status;
 #endif
 }
@@ -666,6 +820,8 @@ static int run(const Args& a)
                                                    ". Choose another with --install-dir PATH.");
     if (a.command == "status") return cmd_status(a, false);
     if (a.command == "check-update") return cmd_check_update(a);
+    if (a.command == "apply-update") return cmd_apply_update(a);
+    if (a.command == "rollback-launcher") return cmd_rollback_launcher(a);
     if (a.command == "set") return cmd_set(a);
     if (a.command == "install") return cmd_install(a);
     if (a.command == "update") return cmd_update(a);

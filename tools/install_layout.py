@@ -47,13 +47,20 @@ AUTO_REASONS = ("before-update", "before-restore", "before-migration", "before-r
 
 # The launcher's download as tools/make_bundle.py lays it out (it checks its folder against this list before it is
 # archived): the items at its top, per platform. Portable by default, that folder is also the install's root.
-LAUNCHER_PACKAGE = {"windows": ("CubicHeroes.exe", "SDL2.dll", "licenses", "LICENSE.txt", "README.txt", "worker"),
-                    "linux": ("CubicHeroes", "lib", "licenses", "LICENSE.txt", "README.txt", "worker")}
+LAUNCHER_PACKAGE = {"windows": ("CubicHeroes.exe", "SDL2.dll", "licenses", "LICENSE.txt", "README.txt", "worker",
+                                "recomplauncher.json"),
+                    "linux": ("CubicHeroes", "lib", "licenses", "LICENSE.txt", "README.txt", "worker",
+                              "recomplauncher.json")}
+# 0.2.0-beta.5: recomplauncher.json, the RecompLauncher SDK's manifest (launcher/recomplauncher.json, docs/RECOMPLAUNCHER.md),
+# is a package item: replaced with the launcher, never the installation's own
 # The launcher's mark on its root (the launcher writes it): the root's, never a package item nor the install's data
 ROOT_MARKER = "cubicheroes-root.txt"
 # The install's own items at its root: never moved, renamed or removed by the launcher's update, never taken for a
 # package item by the launcher's removal
-INSTALL_ITEMS = ("active.json", "builds", "data", "config", "logs", "backups", "downloads", "game")
+# RecompLauncher's mark (0.2.0-beta.5): written by the launcher when RecompLauncher starts it, so later starts keep the
+# launcher's own updater off (launcher/main.cpp, updates_managed_elsewhere); the installation's, kept by every update
+RECOMP_MARK = "recomplauncher-managed.txt"
+INSTALL_ITEMS = ("active.json", "builds", "data", "config", "logs", "backups", "downloads", "game", RECOMP_MARK)
 # What the setup app (before the launcher) put beside the game, by name -- its finish step's files over its history
 # (tools/setup_pipeline.py finish): the game, its libraries (Linux: in lib/), their notices, the icon, the settings.
 # Nothing else is ever taken for the setup app's: an unknown file at the root stays where it is.
@@ -101,6 +108,29 @@ def write_json(path, obj):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+REPLACE_WAIT_S = 60.0   # how long a rename waits for a file another program holds (Windows)
+
+
+def replace_when_free(src, dst, wait=None, sleep=time.sleep):
+    """os.replace that, on Windows, waits while another program holds a file inside src: a folder can't be renamed
+    while any file in it is open there (ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION) -- an antivirus scanning a
+    newly written or just-run program, the search indexer, a network drive's server. Up to REPLACE_WAIT_S, then the
+    PermissionError. Elsewhere a PermissionError is a real one: raised at once. (0.2.0-beta.5, GitHub issue #5: a
+    build folder's rename refused right after its check ran the new game.)"""
+    wait = REPLACE_WAIT_S if wait is None else wait
+    deadline = time.monotonic() + wait
+    delay = 0.1
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 2.0)
 
 
 def read_json(path, default=None):
@@ -254,6 +284,29 @@ class Layout:
         st = st or self.read_active()
         return [b for b in [st["active"]] + st["previous"] if b]
 
+    def program_of(self, bid):
+        """the game's program a build was made from ('' for the disc's: builds before beta.6 have no record)"""
+        return (self.build_info(bid) or {}).get("program") or ""
+
+    def newest_of(self, program, whole=True):
+        """the newest build of a program (its id), whole ones only by default; None without one"""
+        cands = [(info.get("made") or "", bid) for bid, info in self.builds().items()
+                 if (info.get("program") or "") == program and not (whole and self.check_build(bid))]
+        return max(cands)[1] if cands else None
+
+    def kept(self, st=None):
+        """the builds nothing removes: the retained ones (the active one and its rollbacks), and -- beta.6 -- the
+        newest whole build of each other game version, so switching back to v1.00 (or to v1.01 again) needs no
+        rebuild. An install with one version keeps exactly what it kept before."""
+        st = st or self.read_active()
+        keep = self.retained(st)
+        here = {self.program_of(b) for b in keep}
+        for p in sorted({(i.get("program") or "") for i in self.builds().values()} - here):
+            bid = self.newest_of(p)
+            if bid:
+                keep.append(bid)
+        return keep
+
     def check_build(self, bid, full=False):
         """None when the slot is whole (its game there, its size -- or with full its SHA-256 -- as recorded), or why
         not"""
@@ -299,6 +352,11 @@ class Layout:
             f.write("# this build's place in its install (the pipeline worker writes it)\n")
             f.write(f"DOTHEROES_BUILD_ID={info['id']}\n")
             f.write(f"DOTHEROES_SHADER_CACHE_ID={info.get('shader_cache') or 'default'}\n")
+            if info.get("update_dir"):   # beta.6: a build of an official update's program -- which program, and
+                # where the update's files are (relative to the root; the runtime shows them to the game at the PS3's
+                # own place). The disc's program's build has neither: exactly as before.
+                f.write(f"DOTHEROES_PROGRAM={info['program']}\n")
+                f.write(f"DOTHEROES_UPDATE_DIR={info['update_dir']}\n")
         return info
 
     def promote(self, staging, info):
@@ -310,7 +368,12 @@ class Layout:
         dst = self.build_dir(info["id"])
         if os.path.exists(dst):
             raise LayoutError(f"a build slot named {info['id']} is already there")
-        os.replace(staging, dst)
+        try:
+            replace_when_free(staging, dst)
+        except PermissionError as e:
+            raise LayoutError("Windows didn't let the new build be put in place: another program kept one of its files "
+                              "open (often an antivirus scanning the newly built game). Run Install again: it reuses "
+                              f"the work already done. ({e.strerror})", "io_error") from None
         return info["id"]
 
     def activate(self, bid):
@@ -387,7 +450,7 @@ class Layout:
         """everything no kept build uses: the other slots, lifts, objects and shader folders. Returns what was
         removed and how many bytes."""
         st = self.read_active()
-        keep = set(self.retained(st))
+        keep = set(self.kept(st))
         removed, freed = [], 0
         builds = self.builds()
         for bid in list(builds):
@@ -426,7 +489,7 @@ class Layout:
     def kept_objects(self):
         """object names the kept builds link (never removed by a new build's own clean-up)"""
         out = set()
-        for bid in self.retained():
+        for bid in self.kept():
             out |= set((self.build_info(bid) or {}).get("objects") or ())
         return out
 
