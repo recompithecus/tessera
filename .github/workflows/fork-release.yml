@@ -83,6 +83,15 @@ jobs:
       - name: The pinned build environment (tools/linux_build_env)
         if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
         run: docker build -t cubic-heroes-linux-build tools/linux_build_env
+      - name: Zig and the third-party sources, fetched on the runner
+        # tools/linux_package.py downloads them inside the build environment when missing, where the image's own
+        # Python finds no CA store (CERTIFICATE_VERIFY_FAILED); fetched here, each is checked against its pin
+        # (tools/fetch_zig.py PINS, config/deps.sha256) and the container finds it present, as upstream CI's cache
+        if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
+        run: |
+          python3 tools/fetch_zig.py
+          python3 -c 'import sys; sys.path.insert(0, "tools"); import build_deps; [build_deps.fetch(n) for n in build_deps.SOURCES]'
+          git diff --exit-code config/deps.sha256
       - name: The packages (tools/linux_package.py, every step)
         if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
         run: python3 tools/linux_package.py
