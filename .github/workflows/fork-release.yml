@@ -92,6 +92,15 @@ jobs:
           python3 tools/fetch_zig.py
           python3 -c 'import sys; sys.path.insert(0, "tools"); import build_deps; [build_deps.fetch(n) for n in build_deps.SOURCES]'
           git diff --exit-code config/deps.sha256
+      - name: The pinned ps3recomp and a stub lift, as upstream CI's runtime step
+        # the prebuilt step compiles the runtime library against build/ref/ps3recomp (tools/pipeline.py's toolchain
+        # stage: the pinned commit and this project's patch series) and a lift in build/gen/recompiled; a stub lift
+        # (tools/ci_stub_lift.py, the lifter's preamble only) holds nothing of any game, as in tools/ci_build.py
+        if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
+        run: |
+          git config --global user.name fork-release && git config --global user.email fork-release@invalid
+          python3 -c 'import sys; sys.path.insert(0, "tools"); import pipeline; pipeline.toolchain()'
+          python3 tools/ci_stub_lift.py build/gen/recompiled
       - name: The packages (tools/linux_package.py, every step)
         if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
         run: python3 tools/linux_package.py
