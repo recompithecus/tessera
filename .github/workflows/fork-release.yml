@@ -1,0 +1,142 @@
+# Fork-only (local/release-workflow): a GitHub release of this fork for each integration tag the hub pushes
+# (integration/<UTC date>-<12-char commit>), built with upstream's own Linux packaging (tools/linux_package.py in
+# tools/linux_build_env, docs/LINUX_PACKAGING.md). Version: <upstream version>-int.<date>.<7-char commit>, so it never
+# collides with upstream's v<version> tags. No game data and no game-derived code: the packages hold the launcher and
+# the tools that build the game from the player's own disc, checked by upstream's boundary check before upload.
+# Unsigned: the release has no release.json/.sig (docs/RELEASE_SIGNING.md); upstream's launcher never takes it as an
+# update.
+name: Fork release
+
+on:
+  push:
+    tags: ["integration/*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing integration/* tag to build and release"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  meta:
+    name: Version and boundary
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      aarch64: ${{ steps.v.outputs.aarch64 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6
+        with:
+          python-version: "3.12"
+      - id: v
+        name: The release's version from the tag and tools/version.py
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^integration/([0-9]{4}-[0-9]{2}-[0-9]{2})-([0-9a-f]{12})$ ]] || { echo "not an integration tag: $TAG"; exit 1; }
+          date=${BASH_REMATCH[1]}; sha=${BASH_REMATCH[2]}
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          case "$(git rev-parse HEAD)" in "$sha"*) ;; *) echo "the tag's commit is not $sha"; exit 1 ;; esac
+          upstream=$(python -c 'import sys; sys.path.insert(0, "tools"); import version; print(version.VERSION)')
+          echo "version=$upstream-int.$date.${sha:0:7}" >> "$GITHUB_OUTPUT"
+          # aarch64 packages only from a tree whose packaging knows aarch64 (local/aarch64-linux-package)
+          if grep -q 'aarch64' tools/fetch_zig.py; then echo aarch64=1 >> "$GITHUB_OUTPUT"; else echo aarch64=0 >> "$GITHUB_OUTPUT"; fi
+      - name: The recompilation boundary (every tracked file)
+        run: python tools/boundary_check.py tracked
+
+  package:
+    name: Linux package (${{ matrix.arch }})
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - name: Skip (this tree's packaging is x86_64 only)
+        if: matrix.arch == 'aarch64' && needs.meta.outputs.aarch64 != '1'
+        run: echo "tools/fetch_zig.py names no aarch64 Zig in this tree; no aarch64 package"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5
+        if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6
+        if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
+        with:
+          python-version: "3.12"
+      - name: The pinned build environment (tools/linux_build_env)
+        if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
+        run: docker build -t cubic-heroes-linux-build tools/linux_build_env
+      - name: The packages (tools/linux_package.py, every step)
+        if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
+        run: python3 tools/linux_package.py
+      - name: Named for this release, boundary-checked, hashed
+        if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          upstream=$(python -c 'import sys; sys.path.insert(0, "tools"); import version; print(version.VERSION)')
+          mkdir -p out
+          tarball="build/dist/Cubic.Heroes-$upstream-linux-$ARCH.tar.xz"
+          test -f "$tarball"
+          cp "$tarball" "out/Cubic.Heroes-$VERSION-linux-$ARCH.tar.xz"
+          if [ -f "build/dist/Cubic.Heroes-$upstream-$ARCH.AppImage" ]; then
+            cp "build/dist/Cubic.Heroes-$upstream-$ARCH.AppImage" "out/Cubic.Heroes-$VERSION-$ARCH.AppImage"
+          fi
+          python tools/boundary_check.py artifact --bundle out/*.tar.xz
+          if ls out/*.AppImage >/dev/null 2>&1; then python tools/boundary_check.py artifact out/*.AppImage; fi
+          (cd out && sha256sum * > "SHA256SUMS-linux-$ARCH")
+          ls -la out; cat out/SHA256SUMS-*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        if: matrix.arch == 'x86_64' || needs.meta.outputs.aarch64 == '1'
+        with:
+          name: linux-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: GitHub release (x86_64 first; aarch64 added when it is built)
+    needs: [meta, package]
+    if: always() && needs.meta.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          path: dl
+      - name: Create or update the release on this fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -d dl/linux-x86_64 || { echo "no x86_64 package: nothing is released"; exit 1; }
+          files=(dl/linux-*/*)
+          notes="Fork build of upstream $(echo "$VERSION" | sed 's/-int\..*//') with this fork's branches, from tag $TAG ($(git ls-remote "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG" | cut -c1-40)). See the fork's front page for the branches. Holds the launcher and the tools only: the game is built on the player's machine from their own disc. Unsigned; not an upstream release."
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+              --title "$VERSION" --notes "$notes"
+          fi
+          if [ "${{ needs.package.result }}" != "success" ]; then echo "::warning::a package job did not pass; the release has what passed"; fi
