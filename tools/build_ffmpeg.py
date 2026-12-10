@@ -40,7 +40,7 @@ CONFIGURE = ["--disable-everything", "--disable-autodetect", "--disable-asm", "-
              "--disable-network", "--disable-avdevice", "--disable-avfilter", "--disable-swscale",
              "--disable-swresample", "--enable-shared", "--disable-static",
              "--enable-demuxer=bink", "--enable-decoder=bink,binkaudio_dct,binkaudio_rdft"]
-TARGET = {"windows": ("x86_64-windows-gnu", "mingw32"), "linux": ("x86_64-linux-gnu.2.31", "linux")}
+TARGET = {"windows": ("x86_64-windows-gnu", "mingw32"), "linux": (build_deps.zig_build.TARGETS["linux"], "linux")}
 NOTICE = "FFmpeg-NOTICE.txt"
 LICENCE = ("COPYING.LGPLv2.1", "FFmpeg-LGPL-2.1.txt")
 # Corrections to what configure writes into config.h, per platform: (macro, value, why). Each is listed in the
@@ -102,7 +102,8 @@ def tools(platform):
 
 def configure_args(platform):
     """configure's arguments: no paths in them (see tools())."""
-    return ["--target-os=" + TARGET[platform][1], "--arch=x86_64", "--enable-cross-compile",
+    arch = "x86_64" if platform == "windows" else build_deps.zig_build.ARCH   # fork: aarch64 on an arm64 host
+    return ["--target-os=" + TARGET[platform][1], "--arch=" + arch, "--enable-cross-compile",
             "--cc=zcc-" + platform, "--host-cc=zcc-host", "--ar=zar", "--ranlib=zranlib", "--nm=true",
             "--strip=true"] + CONFIGURE + (
         # no Windows version resources (avutilres.o and the rest), on any host: configure takes a windres it finds
