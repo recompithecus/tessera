@@ -13,7 +13,10 @@ ROOT = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
         else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # the oldest Linux the game runs on: glibc 2.31 (Ubuntu 20.04, Debian 11 and newer)
-TARGETS = {"linux": "x86_64-linux-gnu.2.31", "windows": "x86_64-windows-gnu"}
+import platform as _platform  # noqa: E402
+# The machine this runs on: x86_64, or aarch64 for a native Linux arm64 build
+ARCH = "aarch64" if _platform.machine().lower() in ("aarch64", "arm64") else "x86_64"
+TARGETS = {"linux": f"{ARCH}-linux-gnu.2.31", "windows": "x86_64-windows-gnu"}
 HOST = "windows" if os.name == "nt" else "linux"
 
 # The prebuilt parts (runtime library, dependencies) run on any player's machine,
@@ -23,6 +26,10 @@ HOST = "windows" if os.name == "nt" else "linux"
 # byte loop and its float helpers to one lane at a time, and 3D Dot Game Heroes'
 # Bullet collision task ran 3.77 ms a time instead of 0.80 ms at v3.
 PORTABLE_CPU = "x86_64_v2"
+# Fork (local/aarch64-linux-package): on aarch64 the prebuilt parts target Armv8.2-A, which every 64-bit Arm
+# handheld and server core in use has (Cortex-A55/A76 and newer, Neoverse-N1 and newer)
+if ARCH == "aarch64":
+    PORTABLE_CPU = "generic+v8_2a"
 _V3 = ("__AVX2__", "__BMI2__", "__FMA__", "__F16C__", "__LZCNT__", "__MOVBE__")
 _V2 = ("__SSE4_2__", "__SSSE3__", "__POPCNT__")
 _host_cpu = None
@@ -93,6 +100,10 @@ def host_cpu(zig=None):
     global _host_cpu
     if os.environ.get("DOTHEROES_CPU"):
         return os.environ["DOTHEROES_CPU"]
+    if _host_cpu is None and ARCH != "x86_64":
+        # no x86-64 levels to detect; fork (local/aarch64-linux-package): the prebuilt level, Armv8.2-A, so a game
+        # built on one arm64 machine runs on another (an arm64 builder for a handheld). DOTHEROES_CPU overrides.
+        _host_cpu = PORTABLE_CPU
     if _host_cpu is None:
         r = _run([zig or find_zig(), "cc", "-mcpu=native", "-dM", "-E", "-x", "c", "-"],
                  input="", capture_output=True, text=True)
@@ -134,14 +145,14 @@ def cmake_toolchain(platform, zig=None, extra_include_after=(), cpu=None):
             f.write("set(CMAKE_SYSTEM_NAME Windows)\nset(CMAKE_SYSTEM_PROCESSOR x86_64)\n")
             f.write(f'set(CMAKE_RC_COMPILER "{tools["rc"]}")\n')
         else:
-            f.write("set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR x86_64)\n")
-            if extra_include_after and os.path.isdir("/usr/lib/x86_64-linux-gnu"):
+            f.write(f"set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR {ARCH})\n")
+            if extra_include_after and os.path.isdir(f"/usr/lib/{ARCH}-linux-gnu"):
                 # M11.4: a multiarch host (Debian, Ubuntu: the Linux build environment) keeps its libraries in
                 # lib/x86_64-linux-gnu, which a cross toolchain's find_library does not search -- SDL2 found no libX11
                 # or libudev and OpenAL Soft no PulseAudio or ALSA, and built without those backends. The library path
                 # only: CMAKE_LIBRARY_ARCHITECTURE also put the host's include/x86_64-linux-gnu (its glibc's bits/)
                 # ahead of Zig's own glibc headers
-                f.write("list(APPEND CMAKE_LIBRARY_PATH /usr/lib/x86_64-linux-gnu)\n")
+                f.write(f"list(APPEND CMAKE_LIBRARY_PATH /usr/lib/{ARCH}-linux-gnu)\n")
         f.write(f'set(CMAKE_C_COMPILER "{tools["cc"]}")\n'
                 f'set(CMAKE_CXX_COMPILER "{tools["cxx"]}")\n'
                 f'set(CMAKE_AR "{tools["ar"]}")\n'
@@ -209,7 +220,10 @@ def release_cmake(platform):
     the same on Windows and Linux x86-64 (the owner's D1, M11.4: one native runtime architecture): M6's stores without
     the SPU reservation test, no lifted SPU program linked (rel48 on), cellAudio retired (M8.4: no host audio
     output). The checked stores stay a developer's diagnostic build (DOTHEROES_PPU_STORES=checked), never a release."""
-    return RELEASE_CMAKE + ["-DDOTHEROES_CELL_AUDIO_OUTPUT=OFF", "-DDOTHEROES_PPU_STORES=mov-nospu",
+    # Fork (local/aarch64-linux-package): the bare stores are established on x86-64 only (port/CMakeLists.txt);
+    # aarch64 keeps the checked ones, as its lifted loads
+    stores = "mov-nospu" if ARCH == "x86_64" or platform == "windows" else "checked"
+    return RELEASE_CMAKE + ["-DDOTHEROES_CELL_AUDIO_OUTPUT=OFF", f"-DDOTHEROES_PPU_STORES={stores}",
                             "-DDOTHEROES_LIFTED_SPU=OFF"]
 # CMake's per-file definitions of the game's sources that are not the build's:
 # main.cpp's development diagnostics (set only when they are on)

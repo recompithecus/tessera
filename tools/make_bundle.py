@@ -56,7 +56,8 @@ APP = "DotHeroes-Setup"
 # per platform: Zig's C headers and libc sources to keep (the rest is other targets).
 # Unlike a C-only port, libc++ / libc++abi / libunwind stay: the game is C++.
 KEEP = {
-    "linux": {"include": {"any-linux-any", "generic-glibc", "x86-linux-gnu", "x86-linux-any"},
+    "linux": {"include": {"any-linux-any", "generic-glibc", "x86-linux-gnu", "x86-linux-any"} if zig_build.ARCH == "x86_64"
+              else {"any-linux-any", "generic-glibc", "aarch64-linux-gnu", "aarch64-linux-any"},   # fork: aarch64
               "libc": {"glibc", "include"}},
     "windows": {"include": {"any-windows-any"}, "libc": {"mingw", "include"}},
 }
@@ -195,7 +196,7 @@ def drop_stray_openssl(work):
 
 def copy_zig(platform, out):
     src = (os.path.join(ROOT, "build", "toolchain", "win", f"zig-x86_64-windows-{ZIG_VERSION}") if platform == "windows"
-           else os.path.join(ROOT, "build", "toolchain", f"zig-x86_64-linux-{ZIG_VERSION}"))
+           else os.path.join(ROOT, "build", "toolchain", f"zig-{zig_build.ARCH}-linux-{ZIG_VERSION}"))
     if platform == "windows" and not os.path.isdir(src):   # a Windows checkout keeps it beside the Linux one
         src = os.path.join(ROOT, "build", "toolchain", f"zig-x86_64-windows-{ZIG_VERSION}")
     need(src, f"unpack Zig {ZIG_VERSION} for {platform} there")
@@ -445,7 +446,7 @@ def licenses(out, zsrc, platform):
         shutil.copy2(os.path.join(deps_lib, name), lic)
     build_ffmpeg.source_files(os.path.join(lic, "source"), platform)
     at3_source(lic)
-    if platform == "linux":
+    if platform == "linux" and zig_build.ARCH == "x86_64":   # fork: an aarch64 package ships no AppImage pieces
         appimage_licences(lic)
 
 
@@ -541,7 +542,8 @@ def launcher(out, platform):
 
 
 def bundle(platform):
-    name = f"{APP}-{platform}-x86_64"
+    arch = "x86_64" if platform == "windows" else zig_build.ARCH   # fork: aarch64 on an arm64 host
+    name = f"{APP}-{platform}-{arch}"
     out = os.path.join(DIST, name)
     work = os.path.join(out, "worker")   # the launcher's pipeline worker: the frozen app and what it runs
     lib_dir = os.path.join(ROOT, "build", "lib", platform)
@@ -558,7 +560,8 @@ def bundle(platform):
         drop_stray_openssl(work)
     print("toolchain (Zig, trimmed)", flush=True)
     zsrc = copy_zig(platform, work)
-    if platform == "linux":   # M11.4: the runtime and mksquashfs, for the player's game AppImage (offline)
+    if platform == "linux" and arch == "x86_64":   # M11.4: the runtime and mksquashfs, for the player's game AppImage
+        # (offline); fork: no AppImage runtime is pinned for aarch64, so an aarch64 package makes no game AppImage
         ai = os.path.join(work, "toolchain", "appimage")
         os.makedirs(ai)
         for f in ("runtime-x86_64", "mksquashfs"):
@@ -585,7 +588,7 @@ def bundle(platform):
                 "Nothing from the game is included: the game is rebuilt from your disc on your machine.\n"
                 f"The game needs {needs}\n"
                 + ("" if platform == "windows" else
-                   "\nWithout FUSE, use the tarball (Cubic.Heroes-<version>-linux-x86_64.tar.xz): an AppImage started\n"
+                   f"\nWithout FUSE, use the tarball (Cubic.Heroes-<version>-linux-{arch}.tar.xz): an AppImage started\n"
                    "with --appimage-extract-and-run leaves its extracted copy in $TMPDIR (normally /tmp) until it is\n"
                    "deleted or the machine restarts (docs/LINUX_PACKAGING.md).\n"))
     # the package's top items are exactly the ones the worker knows as the launcher's (install_layout.
@@ -620,7 +623,7 @@ def bundle(platform):
     # M11.3: what a player downloads is named for the game and its version, and unpacks to one Cubic.Heroes folder
     # -- the portable installation root (docs/CLI.md); the launcher's updates go by the signed manifest's names
     top = "Cubic.Heroes"
-    stem = os.path.join(DIST, f"Cubic.Heroes-{VERSION}-{platform}-x86_64")
+    stem = os.path.join(DIST, f"Cubic.Heroes-{VERSION}-{platform}-{arch}")
     if platform == "windows":
         arc = stem + ".zip"
         with zipfile.ZipFile(arc, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:

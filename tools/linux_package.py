@@ -122,7 +122,8 @@ def s_bundle():
     make_bundle.bundle("linux")
     # the glibc baseline checked on what is shipped, as packaging's own step (M11.4, the review's L-5): every ELF file
     # of the folder at GLIBC_2.31 at most, needing only glibc's libraries and the ones shipped beside it
-    folder = os.path.join(ROOT, "build", "dist", "DotHeroes-Setup-linux-x86_64")
+    import zig_build
+    folder = os.path.join(ROOT, "build", "dist", f"DotHeroes-Setup-linux-{zig_build.ARCH}")
     if subprocess.call([sys.executable, os.path.join(ROOT, "tools", "glibc_check.py"), folder]):
         sys.exit("[bundle] the package's ELF files are not all within the glibc baseline (tools/glibc_check.py)")
 
@@ -145,7 +146,12 @@ def in_container(steps):
 
 def main():
     ap = argparse.ArgumentParser(description="the Linux packages, in the pinned build environment")
-    ap.add_argument("--steps", default=",".join(STEPS))
+    import platform as _platform
+    arm = _platform.machine().lower() in ("aarch64", "arm64")
+    # fork (local/aarch64-linux-package): an aarch64 machine makes the tarball only -- no AppImage runtime is pinned
+    # for aarch64, so neither its pieces, mksquashfs nor the AppImage
+    default = [s for s in STEPS if not (arm and s in ("appimage-pieces", "mksquashfs", "appimage"))]
+    ap.add_argument("--steps", default=",".join(default))
     ap.add_argument("--here", action="store_true", help="already inside the build environment")
     a = ap.parse_args()
     steps = a.steps.split(",")
