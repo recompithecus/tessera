@@ -13,7 +13,10 @@ ROOT = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
         else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # the oldest Linux the game runs on: glibc 2.31 (Ubuntu 20.04, Debian 11 and newer)
-TARGETS = {"linux": "x86_64-linux-gnu.2.31", "windows": "x86_64-windows-gnu"}
+import platform as _platform  # noqa: E402
+# The machine this runs on: x86_64, or aarch64 for a native Linux arm64 build
+ARCH = "aarch64" if _platform.machine().lower() in ("aarch64", "arm64") else "x86_64"
+TARGETS = {"linux": f"{ARCH}-linux-gnu.2.31", "windows": "x86_64-windows-gnu"}
 HOST = "windows" if os.name == "nt" else "linux"
 
 # The prebuilt parts (runtime library, dependencies) run on any player's machine,
@@ -93,6 +96,8 @@ def host_cpu(zig=None):
     global _host_cpu
     if os.environ.get("DOTHEROES_CPU"):
         return os.environ["DOTHEROES_CPU"]
+    if _host_cpu is None and ARCH != "x86_64":
+        _host_cpu = "generic"   # no x86-64 levels to detect: DOTHEROES_CPU names the arm64 target
     if _host_cpu is None:
         r = _run([zig or find_zig(), "cc", "-mcpu=native", "-dM", "-E", "-x", "c", "-"],
                  input="", capture_output=True, text=True)
@@ -134,7 +139,7 @@ def cmake_toolchain(platform, zig=None, extra_include_after=(), cpu=None):
             f.write("set(CMAKE_SYSTEM_NAME Windows)\nset(CMAKE_SYSTEM_PROCESSOR x86_64)\n")
             f.write(f'set(CMAKE_RC_COMPILER "{tools["rc"]}")\n')
         else:
-            f.write("set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR x86_64)\n")
+            f.write(f"set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR {ARCH})\n")
             if extra_include_after and os.path.isdir("/usr/lib/x86_64-linux-gnu"):
                 # M11.4: a multiarch host (Debian, Ubuntu: the Linux build environment) keeps its libraries in
                 # lib/x86_64-linux-gnu, which a cross toolchain's find_library does not search -- SDL2 found no libX11
