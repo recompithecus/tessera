@@ -363,9 +363,55 @@ extern "C" int dotheroes_title_menu_input(ppu_context* ctx)
     return 1;
 }
 
+/* Spike (a second-screen companion's feasibility, not for upstream as it is): the gameplay HUD hidden on request.
+ * The game's per-frame scene function (around 0x005090D8) calls, while its status-visible byte (manager + 0x3F7E0,
+ * set by the Lua binding Event:SetStatusVisible through func_0050666C) is set, func_005C6B68 (manager + 0x1050:
+ * the status panel -- its Lua table "Status": life, magic, money, bombs, arrows, sword and item windows, key guide)
+ * and func_005A5084 (manager + 0x40910: the radar map, its Lua table "RadarMap"). Each hook skips one of them while
+ * its bit is set: 1 the status panel, 2 the radar. DOTHEROES_HUD_HIDE=status|radar|all sets the bits at start;
+ * DOTHEROES_HUD_HIDE_FILE=<path> is read every 30 calls (the same words; missing or empty: nothing hidden). */
+extern "C" { int g_dotheroes_hud_hide = 0; }
+static unsigned s_hud_mask;
+static const char* s_hud_file;
+static unsigned hud_parse(const char* s)
+{
+    unsigned m = 0;
+    if (strstr(s, "status")) m |= 1;
+    if (strstr(s, "radar")) m |= 2;
+    if (strstr(s, "all")) m |= 3;
+    return m;
+}
+static unsigned hud_mask_now(void)
+{
+    static unsigned calls;
+    if (s_hud_file && calls++ % 30 == 0) {
+        char b[64] = { 0 };
+        FILE* f = fopen(s_hud_file, "rb");
+        if (f) { size_t n = fread(b, 1, sizeof b - 1, f); b[n] = 0; fclose(f); }
+        const unsigned m = hud_parse(b);
+        if (m != s_hud_mask) fprintf(stderr, "[hud] hidden: status %u radar %u\n", m & 1, m >> 1 & 1);
+        s_hud_mask = m;
+    }
+    return s_hud_mask;
+}
+extern "C" int dotheroes_hud_status(ppu_context*) { return (hud_mask_now() & 1) != 0; }
+extern "C" int dotheroes_hud_radar(ppu_context*) { return (hud_mask_now() & 2) != 0; }
+static void hud_configure(void)
+{
+    const char* e = getenv("DOTHEROES_HUD_HIDE");
+    const char* f = getenv("DOTHEROES_HUD_HIDE_FILE");
+    s_hud_mask = e ? hud_parse(e) : 0;
+    s_hud_file = f && *f ? f : nullptr;
+    g_dotheroes_hud_hide = s_hud_mask || s_hud_file;
+    if (g_dotheroes_hud_hide)
+        fprintf(stderr, "[hud] hide hooks on: status %u radar %u, file %s\n", s_hud_mask & 1, s_hud_mask >> 1 & 1,
+                s_hud_file ? s_hud_file : "(none)");
+}
+
 /* Before the guest starts. */
 extern "C" void dotheroes_configure_patches(void)
 {
+    hud_configure();
     const char* e = getenv("DOTHEROES_FPS");
     /* display: a frame a vblank as at 60, the vblank paced to the display
      * (main.cpp, display_frame_ms) */
