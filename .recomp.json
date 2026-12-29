@@ -1,0 +1,40 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "3D Dot Game Heroes",
+  "wikidata": "Q229436",
+  "system": "PS3",
+  "type": "recomp",
+  "original": {
+    "region": "USA",
+    "revision": "1.00",
+    "serial": "BLUS-30490"
+  },
+  "optional": [
+    {
+      "system": "PS3",
+      "adds": "The official v1.01 update: 51 more characters and gameplay improvements",
+      "files": [
+        {
+          "name": "UP0005-BLUS30490_00-M3DDGHPATCH00001-A0101-V0100-PE.pkg",
+          "sha1": "6a85376e15685be1b4097b04623dd2e8a768603c",
+          "size": 185807824
+        }
+      ]
+    }
+  ],
+  "project": "Cubic.Heroes",
+  "status": "released",
+  "targets": ["Windows", "Linux"],
+  "toolchain": "ps3recomp",
+  "approach": "Static recompilation to native x86-64 on the player's own PC, with a native Vulkan renderer, OpenAL Soft audio and FFmpeg movies",
+  "maintainers": [
+    { "name": "irnutsmurt", "link": "https://github.com/irnutsmurt" }
+  ],
+  "links": [
+    { "label": "Discord", "url": "https://discord.gg/ZcafYCYb7A" }
+  ],
+  "launchers": [
+    { "path": "launcher/recomplauncher.json", "in": "repo", "format": "RecompLauncher" }
+  ],
+  "notes": "Public beta for Windows and Linux (x86-64): the whole game plays, but not every part has been tested yet. You need your own US disc, BLUS-30490 version 1.00; no game code, data or keys are included. The official v1.01 update is optional. In development for 1.0: optional ray tracing and graphical enhancements."
+}
