@@ -224,6 +224,20 @@
    "guard": "g_debris_interp",
    "decline": true,
    "note": "Issue #2's prototype (DOTHEROES_DEBRIS_INTERP): btDiscreteDynamicsWorld::internalSingleStepSimulation (r3 the world, f1 the step) -- the lifted step run from the hook, then the moving bodies' poses read for render-only interpolation (port/debris_interp.cpp); nothing in the game's state written."
+  },
+  {
+   "addr": "0x005C6B68",
+   "host": "dotheroes_hud_status",
+   "guard": "g_dotheroes_hud_hide",
+   "decline": true,
+   "note": "Spike: the status panel's per-frame call (manager + 0x1050), skipped while DOTHEROES_HUD_HIDE asks (port/game_patches.cpp)"
+  },
+  {
+   "addr": "0x005A5084",
+   "host": "dotheroes_hud_radar",
+   "guard": "g_dotheroes_hud_hide",
+   "decline": true,
+   "note": "Spike: the radar map's per-frame call (manager + 0x40910), skipped while DOTHEROES_HUD_HIDE asks (port/game_patches.cpp)"
   }
  ]
 }
