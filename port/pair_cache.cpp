@@ -49,8 +49,20 @@
 #include "program_addrs.h"   /* PA(): v1.00's addresses of the game, for the program this build is of */
 #ifdef _MSC_VER
 #include <intrin.h>
-#else
+#define paircache_tsc() __rdtsc()
+#elif defined(__x86_64__) || defined(_M_X64)
 #include <x86intrin.h>
+#define paircache_tsc() __rdtsc()
+#elif defined(__aarch64__)
+/* No TSC on aarch64: the generic timer's virtual count, a constant-rate counter like an invariant TSC. Only the
+ * DOTHEROES_PAIRCACHE_TIME timing uses it, converted to ns against the frame trace's clock as on x86. */
+static inline uint64_t paircache_tsc(void) { uint64_t v; __asm__ __volatile__("isb; mrs %0, cntvct_el0" : "=r"(v)); return v; }
+#else
+#include <chrono>
+static inline uint64_t paircache_tsc(void)
+{
+    return (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+}
 #endif
 
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
@@ -320,7 +332,7 @@ void time_write()
 {
     static std::atomic<int> once{0};
     if (!g_tbuf || once.exchange(1)) return;
-    const uint64_t tsc1 = __rdtsc(), ns1 = ps3_ft_now();
+    const uint64_t tsc1 = paircache_tsc(), ns1 = ps3_ft_now();
     const double ns_per = (double)(ns1 - g_ns0) / (double)(tsc1 - g_tsc0);
     FILE* f = fopen(g_tpath, "w");
     if (!f) return;
@@ -384,11 +396,11 @@ int run_op(int op, ppu_context* ctx, int (*native)(ppu_context*), void (*lifted)
     }
     if (g_mode != 2) {   // timed: the call done here either way, the lifted function when the native code declines
         const uint64_t a3 = ctx->gpr[3], a4 = ctx->gpr[4], a5 = ctx->gpr[5], a6 = ctx->gpr[6];
-        const uint64_t c0 = __rdtsc();
+        const uint64_t c0 = paircache_tsc();
         const int r = g_mode == 3 ? 0 : native(ctx);
         (r ? g_st[op].handled : g_st[op].declined)++;
         if (!r) call_lifted(ctx, lifted, (uint32_t)a3, (uint32_t)a4, (uint32_t)a5, (uint32_t)a6);
-        const uint64_t c1 = __rdtsc();
+        const uint64_t c1 = paircache_tsc();
         const uint32_t i = g_tn.fetch_add(1, std::memory_order_relaxed);
         if (i < kTimeCap) g_tbuf[i] = { c0, (uint32_t)(c1 - c0), (uint16_t)op, (uint16_t)(r != 0) };
         return 1;
@@ -440,7 +452,7 @@ void init()
         if (t && *t && g_mode != 2 && (g_tbuf = (TimeRec*)malloc(sizeof(TimeRec) * kTimeCap)) != nullptr) {
             g_tpath = t;
             (void)PS3_FT_ON();   // the trace's clock base set, as for DIAG_FRAMES
-            g_tsc0 = __rdtsc(); g_ns0 = ps3_ft_now();
+            g_tsc0 = paircache_tsc(); g_ns0 = ps3_ft_now();
             atexit(time_write);
         }
         if (g_mode == 3 && !g_tbuf) { g_mode = 0; g_native_paircache = 0; return; }   // lifted without timing: off
