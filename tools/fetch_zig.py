@@ -24,10 +24,16 @@ PINS = {   # ziglang.org/download/index.json, release 0.17.0
               "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"),
     "windows": ("zig-x86_64-windows-0.17.0.zip",
                 "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428"),
+    # Fork (local/aarch64-linux-package): the same release for a Linux aarch64 machine (ziglang.org's index)
+    "linux-aarch64": ("zig-aarch64-linux-0.17.0.tar.xz",
+                      "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8"),
 }
 
 
 def fetch(platform, dest):
+    import platform as _platform
+    if platform == "linux" and _platform.machine().lower() in ("aarch64", "arm64"):
+        platform = "linux-aarch64"   # fork: this machine's Zig, not x86_64's
     name, want = PINS[platform]
     top = name.rsplit(".tar.xz", 1)[0].rsplit(".zip", 1)[0]
     final = os.path.join(dest, top)
@@ -67,7 +73,7 @@ def fetch(platform, dest):
 
 def main():
     ap = argparse.ArgumentParser(description="the pinned Zig toolchain")
-    ap.add_argument("--platform", choices=sorted(PINS), default="windows" if os.name == "nt" else "linux")
+    ap.add_argument("--platform", choices=["linux", "windows"], default="windows" if os.name == "nt" else "linux")
     ap.add_argument("--dest", default=os.path.join(ROOT, "build", "toolchain"))
     a = ap.parse_args()
     fetch(a.platform, a.dest)

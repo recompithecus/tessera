@@ -16,7 +16,7 @@ import sys
 
 GLIBC_BASELINE = (2, 31)   # Debian 11, Ubuntu 20.04 and newer; Zig's target x86_64-linux-gnu.2.31
 GLIBC_LIBS = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libutil.so.1",
-              "ld-linux-x86-64.so.2"}
+              "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"}   # fork: aarch64 too
 SHIPPED = {"libSDL2-2.0.so.0", "libopenal.so.1", "libavutil.so.61", "libavcodec.so.63", "libavformat.so.63"}
 NEEDED_OK = GLIBC_LIBS | SHIPPED
 
